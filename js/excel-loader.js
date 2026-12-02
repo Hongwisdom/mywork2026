@@ -8,7 +8,8 @@ const aliases = {
   category: ["協會類別", "類別", "類型"],
   address: ["地址", "回收箱地址", "地點"],
   latitude: ["緯度", "latitude", "lat"],
-  longitude: ["經度", "longitude", "lng", "lon"]
+  longitude: ["經度", "longitude", "lng", "lon"],
+  coordinates: ["座標", "座標位置", "coord", "coordinates"]
 };
 
 function cleanHeader(value) {
@@ -64,6 +65,21 @@ export async function readExcelFile(file) {
   const columns = resolveHeaders(headers);
   const records = rows.map((row) => {
     const associationName = row[columns.associationName];
+    let latitude = null;
+    let longitude = null;
+    if (columns.coordinates) {
+      const coordinateParts = String(row[columns.coordinates] ?? "")
+        .split(/[,\u3001\s]+/)
+        .map((part) => part.trim())
+        .filter(Boolean);
+      if (coordinateParts.length >= 2) {
+        latitude = coordinateParts[0];
+        longitude = coordinateParts[1];
+      }
+    } else {
+      latitude = columns.latitude ? row[columns.latitude] : null;
+      longitude = columns.longitude ? row[columns.longitude] : null;
+    }
     return {
       id: row[columns.id],
       associationId: row[columns.associationId],
@@ -72,8 +88,8 @@ export async function readExcelFile(file) {
         ? row[columns.category]
         : String(associationName).trim() === "私人" ? "私人" : "協會",
       address: row[columns.address],
-      latitude: columns.latitude ? row[columns.latitude] : null,
-      longitude: columns.longitude ? row[columns.longitude] : null
+      latitude,
+      longitude
     };
   });
   return normalizeRecords(records);
