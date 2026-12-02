@@ -1,5 +1,5 @@
 export const config = {
-  googleMapsApiKey: "AIzaSyCps3NJXiDneyNzk1US2I0Ah_h6EOUdPvs",
+  googleMapsApiKey: "",
   googleMapsMapId: "DEMO_MAP_ID",
   columnMapping: {
     id: "編號",
