@@ -3,10 +3,13 @@ import { config } from "./config.js";
 
 const aliases = {
   id: ["自編號", "自編號碼", "編號", "流水號"],
-  associationId: ["協會編號", "協會代碼", "團體編號"],
-  associationName: ["協會名稱", "協會及類別", "協會", "名稱"],
+  associationId: ["協會編號", "協會代碼", "團體編號", "新編號"],
+  associationName: ["協會名稱", "協會及類別", "協會", "名稱", "團體", "單位"],
   category: ["協會類別", "類別", "類型"],
   address: ["地址", "回收箱地址", "地點"],
+  district: ["行政區", "區域"],
+  village: ["里別", "里", "合併區里"],
+  addressNote: ["位置備註"],
   latitude: ["緯度", "latitude", "lat"],
   longitude: ["經度", "longitude", "lng", "lon"],
   coordinates: ["座標", "座標位置", "coord", "coordinates"]
@@ -42,6 +45,46 @@ function resolveHeaders(headers) {
 }
 
 export async function loadDefaultData() {
+  try {
+    const excelResponse = await fetch(new URL("../自己回收箱.xlsx", import.meta.url));
+    if (excelResponse.ok && globalThis.XLSX) {
+      const bytes = await excelResponse.arrayBuffer();
+      const workbook = globalThis.XLSX.read(bytes, { type: "array", raw: false });
+      const sheetName = workbook.SheetNames[0];
+      if (sheetName) {
+        const rows = globalThis.XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], {
+          defval: "",
+          raw: false
+        });
+        const records = rows.map((row) => {
+          const associationName = row["團體"] || row["單位"] || row["協會"];
+          let latitude = null;
+          let longitude = null;
+          const parts = String(row["座標"] || "").split(/[,\u3001\s]+/).filter(Boolean);
+          if (parts.length >= 2) {
+            latitude = parts[0];
+            longitude = parts[1];
+          }
+          return {
+            id: row["編號"],
+            associationId: row["新編號"],
+            associationName,
+            category: "協會",
+            address: row["位置"],
+            district: row["行政區"],
+            village: row["里別"],
+            addressNote: row["位置備註"],
+            latitude,
+            longitude
+          };
+        });
+        return normalizeRecords(records);
+      }
+    }
+  } catch (error) {
+    console.warn("無法直接載入預設 Excel，改用 JSON 資料。", error);
+  }
+
   const response = await fetch(new URL("../data/associations.json", import.meta.url));
   if (!response.ok) throw new Error(`資料檔讀取失敗（HTTP ${response.status}）。`);
   const records = await response.json();
@@ -88,6 +131,9 @@ export async function readExcelFile(file) {
         ? row[columns.category]
         : String(associationName).trim() === "私人" ? "私人" : "協會",
       address: row[columns.address],
+      district: columns.district ? row[columns.district] : "",
+      village: columns.village ? row[columns.village] : "",
+      addressNote: columns.addressNote ? row[columns.addressNote] : "",
       latitude,
       longitude
     };

@@ -1,36 +1,27 @@
 import { config } from "./config.js";
-import { getStats, normalizeRecords } from "./data.js";
-import { loadDefaultData, readExcelFile } from "./excel-loader.js";
+import { loadDefaultData } from "./excel-loader.js";
 
 const elements = {
   dataStatus: document.querySelector("#data-status"),
   mapStatus: document.querySelector("#map-status"),
   mapPlaceholder: document.querySelector("#map-placeholder"),
   map: document.querySelector("#map"),
-  file: document.querySelector("#excel-file"),
   form: document.querySelector("#search-form"),
   id: document.querySelector("#search-id"),
-  associationId: document.querySelector("#search-association-id"),
-  name: document.querySelector("#search-name"),
-  category: document.querySelector("#search-category"),
+  district: document.querySelector("#filter-district"),
+  village: document.querySelector("#filter-village"),
+  group: document.querySelector("#filter-group"),
   message: document.querySelector("#search-message"),
   results: document.querySelector("#results-list"),
   resultCount: document.querySelector("#result-count"),
-  legend: document.querySelector("#legend-list"),
-  clearLegend: document.querySelector("#clear-legend"),
   clearSearch: document.querySelector("#clear-search"),
+  filterToggle: document.querySelector("#filter-toggle"),
+  filterPanel: document.querySelector("#filter-panel"),
   zoomIn: document.querySelector("#zoom-in"),
   zoomOut: document.querySelector("#zoom-out"),
   fitAll: document.querySelector("#fit-all"),
-  statsPanel: document.querySelector("#stats-panel"),
-  statsToggle: document.querySelector("#stats-toggle"),
-  stats: {
-    total: document.querySelector("#stat-total"),
-    valid: document.querySelector("#stat-valid"),
-    associations: document.querySelector("#stat-associations"),
-    results: document.querySelector("#stat-results"),
-    invalid: document.querySelector("#stat-invalid")
-  }
+  street: document.querySelector("#street-view"),
+  streetStatus: document.querySelector("#street-status")
 };
 
 const markerColors = [
@@ -40,24 +31,37 @@ const markerColors = [
   "#9c4e7a", "#5470a0", "#b25128", "#568241", "#7d5bb5"
 ];
 const markerSymbols = ["●", "◆", "▲", "■", "✚", "★", "⬟", "✦"];
+const districtColors = ["#3567c8", "#b64040", "#15765e", "#6f4aab", "#9c5700", "#126b83"];
 let records = [];
 let searchMatches = [];
 let associationStyles = new Map();
-let activeLegendName = "";
 let map;
 let infoWindow;
 let markers = [];
 let selectedId = "";
 let mapsReady = false;
+let streetView;
+let streetViewService;
+const selectedFilters = {
+  district: new Set(),
+  village: new Set(),
+  group: new Set()
+};
 
 function setDataStatus(message, isError = false) {
   elements.dataStatus.textContent = message;
-  elements.dataStatus.parentElement.querySelector(".source-dot").style.background = isError
-    ? "#d35252" : "#25b479";
+  elements.dataStatus.style.color = isError ? "#c64545" : "";
 }
 
 function styleForAssociation(name) {
   return associationStyles.get(name) ?? { color: "#718096", symbol: "●" };
+}
+
+function colorForDistrict(name) {
+  const districts = [...new Set(records.map((record) => record.district).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b, "zh-Hant"));
+  const index = districts.indexOf(name);
+  return districtColors[(index < 0 ? 0 : index) % districtColors.length];
 }
 
 function buildAssociationStyles(data) {
@@ -72,27 +76,8 @@ function buildAssociationStyles(data) {
   ]));
 }
 
-function updateSelect(select, values, placeholder) {
-  const previous = select.value;
-  select.replaceChildren(new Option(placeholder, ""));
-  for (const value of [...values].sort((a, b) => a.localeCompare(b, "zh-Hant"))) {
-    select.add(new Option(value, value));
-  }
-  if (values.includes(previous)) select.value = previous;
-}
-
-function setStatistics() {
-  const stats = getStats(records);
-  elements.stats.total.textContent = stats.total.toLocaleString();
-  elements.stats.valid.textContent = stats.validCoordinates.toLocaleString();
-  elements.stats.associations.textContent = stats.associationCount.toLocaleString();
-  elements.stats.invalid.textContent = stats.invalidCoordinates.toLocaleString();
-}
-
 function filteredRecords() {
-  return searchMatches.filter((record) =>
-    !activeLegendName || record.associationName === activeLegendName
-  );
+  return searchMatches;
 }
 
 function updateMapMarkers(data) {
@@ -150,6 +135,7 @@ function openRecord(record) {
     infoWindow.setContent(createInfoContent(record));
     infoWindow.open({ map, anchor: marker });
   }
+  showStreetView(record);
 }
 
 function fitRecords(data) {
@@ -168,6 +154,36 @@ function fitRecords(data) {
     bounds.extend({ lat: record.latitude, lng: record.longitude });
   }
   map.fitBounds(bounds, 48);
+}
+
+function showStreetView(record) {
+  if (!mapsReady || !record || record.latitude === null || record.longitude === null) {
+    elements.streetStatus.textContent = "沒有可顯示的座標";
+    return;
+  }
+  if (!streetView) {
+    streetView = new google.maps.StreetViewPanorama(elements.street, {
+      position: { lat: record.latitude, lng: record.longitude },
+      pov: { heading: 0, pitch: 0 },
+      zoom: 1,
+      addressControl: false,
+      fullscreenControl: true
+    });
+  }
+  elements.streetStatus.textContent = "正在尋找街景…";
+  streetViewService.getPanorama({
+    location: { lat: record.latitude, lng: record.longitude },
+    radius: 100
+  }, (data, status) => {
+    if (status === google.maps.StreetViewStatus.OK && data?.location?.latLng) {
+      streetView.setPosition(data.location.latLng);
+      streetView.setVisible(true);
+      elements.streetStatus.textContent = "街景已載入";
+    } else {
+      streetView.setVisible(false);
+      elements.streetStatus.textContent = "此位置附近沒有街景";
+    }
+  });
 }
 
 function markerElement(record) {
@@ -203,6 +219,7 @@ function createMarkers() {
       infoWindow.open({ map, anchor: marker });
       selectedId = record.id;
       renderResults();
+      showStreetView(record);
     });
     markers.push({ marker, record });
   }
@@ -213,7 +230,6 @@ function renderResults() {
   const data = filteredRecords();
   elements.results.replaceChildren();
   elements.resultCount.textContent = data.length.toLocaleString();
-  elements.stats.results.textContent = data.length.toLocaleString();
   if (!data.length) {
     const empty = document.createElement("div");
     empty.className = "no-results";
@@ -228,18 +244,28 @@ function renderResults() {
       top.className = "result-topline";
       const number = document.createElement("span");
       number.className = "result-number";
-      number.textContent = `自編號 ${record.id || "未提供"}`;
+      number.textContent = `編號 ${record.id || "未提供"}`;
       const orgId = document.createElement("span");
       orgId.className = "result-org-id";
-      orgId.textContent = `協會編號 ${record.associationId || "未提供"}`;
+      orgId.textContent = `新編號 ${record.associationId || "未提供"}`;
       top.append(number, orgId);
       const name = document.createElement("div");
       name.className = "result-name";
-      name.textContent = record.associationName || "未提供協會名稱";
+      name.textContent = record.associationName || "未提供團體";
+      const details = document.createElement("p");
+      details.className = "result-details";
+      details.textContent = [
+        record.district ? `行政區：${record.district}` : "",
+        record.village ? `里別：${record.village}` : ""
+      ].filter(Boolean).join("　");
       const address = document.createElement("p");
       address.className = "result-address";
       address.textContent = record.address || "未提供地址";
-      item.append(top, name, address);
+      const note = document.createElement("p");
+      note.className = "result-address";
+      note.textContent = record.addressNote ? `位置備註：${record.addressNote}` : "";
+      item.append(top, name, details, address);
+      if (record.addressNote) item.append(note);
       item.addEventListener("click", () => openRecord(record));
       elements.results.append(item);
     }
@@ -247,46 +273,17 @@ function renderResults() {
   updateMapMarkers(data);
 }
 
-function renderLegend() {
-  elements.legend.replaceChildren();
-  const counts = new Map();
-  for (const record of records) {
-    counts.set(record.associationName, (counts.get(record.associationName) ?? 0) + 1);
-  }
-  for (const [name, style] of associationStyles) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = `legend-item${activeLegendName === name ? " active" : ""}`;
-    button.setAttribute("aria-pressed", String(activeLegendName === name));
-    const swatch = document.createElement("span");
-    swatch.className = "legend-swatch";
-    swatch.style.backgroundColor = style.color;
-    swatch.textContent = style.symbol;
-    const label = document.createElement("span");
-    label.textContent = name;
-    const count = document.createElement("span");
-    count.className = "legend-count";
-    count.textContent = `${counts.get(name) ?? 0}`;
-    button.append(swatch, label, count);
-    button.addEventListener("click", () => {
-      activeLegendName = activeLegendName === name ? "" : name;
-      renderLegend();
-      renderResults();
-    });
-    elements.legend.append(button);
-  }
-}
-
 function applySearch() {
-  const id = elements.id.value.trim().toLocaleLowerCase();
-  const associationId = elements.associationId.value.trim().toLocaleLowerCase();
-  const name = elements.name.value;
-  const category = elements.category.value;
+  const query = elements.id.value.trim().toLocaleLowerCase();
+  const isNumeric = /^\d+$/.test(query);
   searchMatches = records.filter((record) =>
-    (!id || record.id.toLocaleLowerCase().includes(id)) &&
-    (!associationId || record.associationId.toLocaleLowerCase().includes(associationId)) &&
-    (!name || record.associationName === name) &&
-    (!category || record.category === category)
+    (!query ||
+      (isNumeric
+        ? record.id.toLocaleLowerCase().includes(query) || record.associationId.toLocaleLowerCase().includes(query)
+        : record.address.toLocaleLowerCase().includes(query))) &&
+    (!selectedFilters.district.size || selectedFilters.district.has(record.district)) &&
+    (!selectedFilters.village.size || selectedFilters.village.has(record.village)) &&
+    (!selectedFilters.group.size || selectedFilters.group.has(record.associationName))
   );
   selectedId = "";
   const count = searchMatches.length;
@@ -294,13 +291,60 @@ function applySearch() {
   elements.message.textContent = count
     ? `找到 ${count} 筆符合資料${searchMatches.some((record) => record.latitude === null || record.longitude === null) ? "（包含無有效座標資料）" : ""}。`
     : "沒有符合搜尋條件的資料，請確認輸入內容或清除部分條件。";
-  elements.form.reset();
   renderResults();
 }
 
 function populateFilters() {
-  updateSelect(elements.name, [...new Set(records.map((record) => record.associationName).filter(Boolean))], "全部協會");
-  updateSelect(elements.category, [...new Set(records.map((record) => record.category).filter(Boolean))], "全部類別");
+  const definitions = [
+    ["district", elements.district, "district"],
+    ["village", elements.village, "village"],
+    ["group", elements.group, "associationName"]
+  ];
+  for (const [key, container, field] of definitions) {
+    const available = records.filter((record) =>
+      (!selectedFilters.district.size || key === "district" || selectedFilters.district.has(record.district)) &&
+      (!selectedFilters.village.size || key === "village" || selectedFilters.village.has(record.village)) &&
+      (!selectedFilters.group.size || key === "group" || selectedFilters.group.has(record.associationName))
+    );
+    const values = [...new Set(available.map((record) => record[field]).filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b, "zh-Hant"));
+    container.replaceChildren();
+    for (const value of values) {
+      const count = available.filter((record) => record[field] === value).length;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = `filter-button${selectedFilters[key].has(value) ? " active" : ""}`;
+      button.setAttribute("aria-pressed", String(selectedFilters[key].has(value)));
+      if (key === "group") {
+        const style = styleForAssociation(value);
+        button.classList.add("filter-group-button");
+        button.style.setProperty("--group-color", style.color);
+        const symbol = document.createElement("span");
+        symbol.className = "filter-group-symbol";
+        symbol.setAttribute("aria-hidden", "true");
+        symbol.textContent = style.symbol;
+        const label = document.createElement("span");
+        label.className = "filter-group-label";
+        label.textContent = `${value} (${count})`;
+        button.append(symbol, label);
+      } else {
+        const district = key === "district"
+          ? value
+          : records.find((record) => record.village === value &&
+              (!selectedFilters.district.size || selectedFilters.district.has(record.district)))?.district;
+        button.classList.add("filter-location-button");
+        button.style.setProperty("--location-color", colorForDistrict(district));
+        button.textContent = `${value} (${count})`;
+      }
+      button.addEventListener("click", () => {
+        if (selectedFilters[key].has(value)) selectedFilters[key].delete(value);
+        else selectedFilters[key].add(value);
+        populateFilters();
+        applySearch();
+      });
+      container.append(button);
+    }
+  }
 }
 
 async function loadMaps() {
@@ -346,6 +390,7 @@ async function loadMaps() {
       fullscreenControl: true
     });
     infoWindow = new InfoWindow();
+    streetViewService = new google.maps.StreetViewService();
     mapsReady = true;
     elements.mapPlaceholder.hidden = true;
     elements.mapStatus.textContent = "地圖已載入";
@@ -354,6 +399,10 @@ async function loadMaps() {
     elements.fitAll.disabled = false;
     createMarkers();
     fitRecords(allWithCoordinates);
+    const firstVisible = filteredRecords().find((record) =>
+      record.latitude !== null && record.longitude !== null
+    );
+    if (firstVisible) showStreetView(firstVisible);
   } catch (error) {
     elements.mapStatus.textContent = "地圖載入失敗";
     elements.mapPlaceholder.hidden = false;
@@ -363,17 +412,41 @@ async function loadMaps() {
   }
 }
 
+function hydrateLocationFields() {
+  const districtRoads = {
+    "松山區": ["松山路", "東新街", "南京東", "八德路", "民生東", "民權東", "延壽街", "健康路"],
+    "信義區": ["永吉路", "基隆路", "松仁路", "松壽路", "松德路", "松高路", "莊敬路"],
+    "中山區": ["中山北", "長安東", "南京東", "民權東", "民生東"],
+    "大安區": ["大安", "敦化南", "敦化北", "復興南", "復興北", "和平東", "信義路"],
+    "內湖區": ["內湖", "成功路", "瑞光路", "港墘", "金湖路"],
+    "南港區": ["南港", "研究院路", "經貿", "三重路", "忠孝東"]
+  };
+  for (const record of records) {
+    if (!record.district) {
+      const districtMatch = record.address.match(/([^市]{1,3}區)/);
+      if (districtMatch) record.district = districtMatch[1];
+      if (!record.district) {
+        for (const [district, roads] of Object.entries(districtRoads)) {
+          if (roads.some((road) => record.address.includes(road))) {
+            record.district = district;
+            break;
+          }
+        }
+      }
+    }
+  }
+}
+
 async function initialize() {
   elements.zoomIn.disabled = true;
   elements.zoomOut.disabled = true;
   elements.fitAll.disabled = true;
   try {
     records = await loadDefaultData();
+    hydrateLocationFields();
     buildAssociationStyles(records);
     populateFilters();
-    setStatistics();
     searchMatches = records;
-    renderLegend();
     renderResults();
     setDataStatus(`已載入 ${records.length} 筆資料`);
     await loadMaps();
@@ -389,52 +462,22 @@ elements.form.addEventListener("submit", (event) => {
   event.preventDefault();
   applySearch();
 });
-elements.statsToggle.addEventListener("click", () => {
-  const isExpanded = elements.statsToggle.getAttribute("aria-expanded") === "true";
-  elements.statsToggle.setAttribute("aria-expanded", String(!isExpanded));
-  elements.statsPanel.hidden = isExpanded;
-  elements.statsToggle.textContent = isExpanded ? "顯示統計" : "隱藏統計";
-});
 elements.clearSearch.addEventListener("click", () => {
   elements.form.reset();
-  activeLegendName = "";
+  selectedFilters.district.clear();
+  selectedFilters.village.clear();
+  selectedFilters.group.clear();
   selectedId = "";
   searchMatches = records;
+  populateFilters();
   elements.message.textContent = "";
   elements.message.classList.remove("error");
-  renderLegend();
   renderResults();
 });
-elements.clearLegend.addEventListener("click", () => {
-  activeLegendName = "";
-  renderLegend();
-  renderResults();
-});
-elements.file.addEventListener("change", async () => {
-  const file = elements.file.files?.[0];
-  if (!file) return;
-  setDataStatus(`正在讀取 ${file.name}…`);
-  try {
-    const nextRecords = await readExcelFile(file);
-    records = normalizeRecords(nextRecords);
-    buildAssociationStyles(records);
-    populateFilters();
-    setStatistics();
-    searchMatches = records;
-    activeLegendName = "";
-    selectedId = "";
-    elements.form.reset();
-    elements.message.textContent = "";
-    renderLegend();
-    renderResults();
-    if (mapsReady) createMarkers();
-    setDataStatus(`已讀取 ${file.name}（${records.length} 筆）`);
-  } catch (error) {
-    setDataStatus(error.message, true);
-    console.error(error);
-  } finally {
-    elements.file.value = "";
-  }
+elements.filterToggle.addEventListener("click", () => {
+  const expanded = elements.filterToggle.getAttribute("aria-expanded") === "true";
+  elements.filterToggle.setAttribute("aria-expanded", String(!expanded));
+  elements.filterPanel.hidden = expanded;
 });
 elements.zoomIn.addEventListener("click", () => {
   if (mapsReady) map.setZoom((map.getZoom() ?? 12) + 1);

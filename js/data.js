@@ -15,6 +15,9 @@ export function normalizeRecord(record) {
     associationName,
     category,
     address: text(record.address),
+    district: text(record.district),
+    village: text(record.village),
+    addressNote: text(record.addressNote),
     latitude: coordinate(record.latitude, -90, 90),
     longitude: coordinate(record.longitude, -180, 180)
   };
